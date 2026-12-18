@@ -9,6 +9,7 @@ import {
 import {
     BrowserWindow,
     Menu,
+    WebContents,
     app,
     dialog,
     ipcMain
@@ -29,6 +30,7 @@ import { resolveReserveJoin, setupReserveMain, toIpcResult } from './app/feature
 import { setupThemeMain, themeBackgroundColor } from './app/features/settings/themeMain';
 import { openExternalLink } from './app/features/utils/openExternalLink';
 import { t } from './app/i18n/main';
+import type { IConference } from './app/types';
 import pkgJson from './package.json';
 
 // This file is bundled to ./build/main.js, so under esbuild __dirname is the
@@ -121,6 +123,16 @@ let mainWindow: BrowserWindow | null = null;
  */
 let meetingWindow: BrowserWindow | null = null;
 
+/**
+ * The conference last sent to the meeting window, or null when unknown (no
+ * meeting window, or a protocol URL changed it without us knowing).
+ */
+let currentConference: IConference | null = null;
+
+/**
+ * True while the "start a new call?" confirmation is open.
+ */
+let newCallPending = false;
 
 let webrtcInternalsWindow: BrowserWindow | null = null;
 
@@ -129,7 +141,23 @@ let webrtcInternalsWindow: BrowserWindow | null = null;
  */
 const appProtocolSurpluses = config.appProtocolPrefixes.map(prefix => `${prefix}://`);
 let rendererReady = false;
+
+/**
+ * Whether a command line argument is a link for one of our protocols.
+ *
+ * @param {string} arg - Command line argument.
+ * @returns {boolean}
+ */
+function isProtocolCall(arg: string): boolean {
+    return appProtocolSurpluses.some(surplus => arg.toLowerCase().startsWith(surplus));
+}
 let protocolDataForFrontApp: string | null = null;
+
+/**
+ * Whether the automatic update check already ran in this app run. The
+ * launcher window can be recreated, so this must not run on every creation.
+ */
+let updateCheckStarted = false;
 
 
 /**
@@ -210,11 +238,16 @@ function setApplicationMenu() {
  * Opens new window with index.html(Jitsi Meet is loaded in iframe there).
  */
 function createJitsiMeetWindow() {
+    // The launcher window can be recreated (close + relaunch re-attaches to the
+    // running process), so the renderer readiness flag must be per-window.
+    rendererReady = false;
+
     // Application menu.
     setApplicationMenu();
 
-    // Check for Updates.
-    if (!process.mas) {
+    // Check for Updates. Once per app run: the launcher window can be recreated.
+    if (!process.mas && !updateCheckStarted) {
+        updateCheckStarted = true;
         autoUpdater.checkForUpdatesAndNotify();
     }
 
@@ -289,29 +322,22 @@ function createJitsiMeetWindow() {
     mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
         const responseHeaders = details.responseHeaders ?? {};
 
-        delete responseHeaders['x-frame-options'];
+        // Header names are case-insensitive (RFC 9110) and deployments vary, so
+        // match on the lowercased name instead of an exact key.
+        for (const name of Object.keys(responseHeaders)) {
+            const header = name.toLowerCase();
 
-        if (responseHeaders['content-security-policy']) {
-            const cspFiltered = responseHeaders['content-security-policy'][0]
-                .split(';')
-                .filter(x => x.indexOf('frame-ancestors') === -1)
-                .join(';');
-
-            responseHeaders['content-security-policy'] = [ cspFiltered ];
+            if (header === 'x-frame-options') {
+                delete responseHeaders[name];
+            } else if (header === 'content-security-policy') {
+                responseHeaders[name] = responseHeaders[name].map(value => value
+                    .split(';')
+                    .filter(directive => !directive.includes('frame-ancestors'))
+                    .join(';'));
+            }
         }
 
-        if (responseHeaders['Content-Security-Policy']) {
-            const cspFiltered = responseHeaders['Content-Security-Policy'][0]
-                .split(';')
-                .filter(x => x.indexOf('frame-ancestors') === -1)
-                .join(';');
-
-            responseHeaders['Content-Security-Policy'] = [ cspFiltered ];
-        }
-
-        callback({
-            responseHeaders
-        });
+        callback({ responseHeaders });
     });
 
     // Block redirects.
@@ -353,13 +379,27 @@ function createJitsiMeetWindow() {
     mainWindow.once('ready-to-show', () => {
         mainWindow?.show();
     });
+}
 
-    /**
-     * When someone tries to enter something like jitsi-meet://test
-     *  while app is closed
-     * it will trigger this event below
-     */
-    handleProtocolCall(process.argv.pop());
+/**
+ * Brings the launcher window to the foreground, recreating it when it was
+ * closed. Running meeting windows are never touched.
+ *
+ * @returns {void}
+ */
+function showLauncherWindow() {
+    if (mainWindow === null) {
+        createJitsiMeetWindow();
+
+        return;
+    }
+
+    if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+    }
+
+    mainWindow.show();
+    mainWindow.focus();
 }
 
 /**
@@ -405,6 +445,7 @@ function handleProtocolCall(fullProtocolCall?: string) {
     }
 
     if (meetingWindow) {
+        currentConference = null;
         meetingWindow.webContents.send('protocol-data-msg', inputURL);
 
         return;
@@ -420,6 +461,7 @@ function handleProtocolCall(fullProtocolCall?: string) {
         mainWindow
             .webContents
             .send('protocol-data-msg', inputURL);
+        protocolDataForFrontApp = null;
     }
 }
 
@@ -438,7 +480,8 @@ async function joinReserveLink(inputURL: string) {
     const result = await toIpcResult(() => resolveReserveJoin(inputURL));
 
     if (result.ok) {
-        openMeetingWindow(result.value);
+        openMeetingWindow(result.value as IConference).catch(
+            error => console.error('Failed to open meeting window', error));
 
         return;
     }
@@ -458,9 +501,10 @@ async function joinReserveLink(inputURL: string) {
 
 /**
  * Force Single Instance Application.
- * Handle this on darwin via LSMultipleInstancesProhibited in Info.plist as below does not work on MAS
+ * On MAS the lock below does not work; single-instancing is handled there via
+ * LSMultipleInstancesProhibited in Info.plist.
  */
-const gotInstanceLock = process.platform === 'darwin' ? true : app.requestSingleInstanceLock();
+const gotInstanceLock = process.mas ? true : app.requestSingleInstanceLock();
 
 if (!gotInstanceLock) {
     app.quit();
@@ -472,9 +516,7 @@ if (!gotInstanceLock) {
  */
 
 app.on('activate', () => {
-    if (mainWindow === null) {
-        createJitsiMeetWindow();
-    }
+    showLauncherWindow();
 });
 
 app.on('certificate-error',
@@ -491,7 +533,21 @@ app.on('certificate-error',
 
 // Before the windows open, so they use the saved theme.
 app.on('ready', setupThemeMain);
-app.on('ready', createJitsiMeetWindow);
+app.on('ready', () => {
+    createJitsiMeetWindow();
+
+    /**
+     * When someone tries to enter something like jitsi-meet://test
+     * while app is closed it arrives as a command line argument.
+     * Dispatched once and without mutating process.argv: switches may
+     * follow the URL.
+     */
+    const protocolArg = process.argv.find(isProtocolCall);
+
+    if (protocolArg) {
+        handleProtocolCall(protocolArg);
+    }
+});
 
 if (isDev) {
     app.on('ready', createWebRTCInternalsWindow);
@@ -499,23 +555,23 @@ if (isDev) {
 
 app.on('second-instance', (event, commandLine) => {
     /**
-     * If someone creates second instance of the application, set focus on
-     * existing window.
+     * If someone launches the application again, bring the launcher window
+     * back into focus - recreating it if it was closed - without touching
+     * running meetings.
      */
-    if (meetingWindow) {
-        meetingWindow.isMinimized() && meetingWindow.restore();
-        meetingWindow.focus();
-    } else if (mainWindow) {
-        mainWindow.isMinimized() && mainWindow.restore();
-        mainWindow.focus();
-    }
+    showLauncherWindow();
 
     /**
      * This is for windows [win32]
      * so when someone tries to enter something like jitsi-meet://test
      * while app is opened it will trigger protocol handler.
+     * Select the URL without mutating commandLine: switches may follow it.
      */
-    handleProtocolCall(commandLine.pop());
+    const protocolArg = commandLine.find(isProtocolCall);
+
+    if (protocolArg) {
+        handleProtocolCall(protocolArg);
+    }
 });
 
 app.on('window-all-closed', () => {
@@ -582,6 +638,7 @@ ipcMain.on('renderer-ready', event => {
             mainWindow
                 .webContents
                 .send('protocol-data-msg', protocolDataForFrontApp);
+            protocolDataForFrontApp = null;
         }
 
         if (defaultServerURL) {
@@ -642,17 +699,89 @@ async function requestRemoteControlConsent(): Promise<boolean> {
 }
 
 /**
- * Open the meeting in Window 2.
- * If a meeting window already exists, focus it and navigate to the new conference.
- * Otherwise create a new one.
+ * Asks the user whether the current call may be replaced by a new one.
  *
- * @param {Object} conference - The conference to join.
+ * @param {BrowserWindow | null} parent - Window the dialog is attached to.
+ * @returns {Promise<boolean>} Whether the user chose to start the new call.
+ */
+async function confirmNewCall(parent: BrowserWindow | null): Promise<boolean> {
+    const options = {
+        type: 'warning' as const,
+        buttons: [ t('newCall.cancel'), t('newCall.confirm') ],
+        defaultId: 0,
+        cancelId: 0,
+        message: t('newCall.message'),
+        detail: t('newCall.detail')
+    };
+
+    try {
+        const win = parent && !parent.isDestroyed() ? parent : null;
+        const { response } = win
+            ? await dialog.showMessageBox(win, options)
+            : await dialog.showMessageBox(options);
+
+        return response === 1;
+    } catch (error) {
+        console.error('New call confirmation failed', error);
+
+        return false;
+    }
+}
+
+/**
+ * Brings the meeting window to the foreground.
+ *
+ * @param {BrowserWindow} win - The meeting window.
  * @returns {void}
  */
-function openMeetingWindow(conference: unknown) {
+function focusMeetingWindow(win: BrowserWindow) {
+    if (win.isMinimized()) {
+        win.restore();
+    }
+    win.focus();
+}
+
+/**
+ * Open the meeting in Window 2.
+ * If a meeting window already exists, ask for confirmation, then focus it and
+ * navigate to the new conference. Otherwise create a new one.
+ *
+ * @param {IConference} conference - The conference to join.
+ * @param {WebContents} [sender] - Renderer that asked for it; the dialog is attached to its window.
+ * @returns {Promise<void>}
+ */
+async function openMeetingWindow(conference: IConference, sender?: WebContents) {
     if (meetingWindow) {
-        meetingWindow.focus();
-        meetingWindow.webContents.send('navigate-to-conference', conference);
+        if (newCallPending) {
+            return;
+        }
+
+        if (currentConference
+            && currentConference.room === conference.room
+            && currentConference.serverURL === conference.serverURL) {
+            focusMeetingWindow(meetingWindow);
+
+            return;
+        }
+
+        const target = meetingWindow;
+        let confirmed = false;
+
+        newCallPending = true;
+        try {
+            confirmed = await confirmNewCall(
+                sender && !sender.isDestroyed() ? BrowserWindow.fromWebContents(sender) : mainWindow);
+        } finally {
+            newCallPending = false;
+        }
+
+        if (!confirmed || meetingWindow !== target || target.isDestroyed()) {
+            return;
+        }
+
+        focusMeetingWindow(target);
+        currentConference = conference;
+        target.webContents.send('navigate-to-conference', conference);
 
         return;
     }
@@ -698,10 +827,11 @@ function openMeetingWindow(conference: unknown) {
         }
     });
 
+    currentConference = conference;
     meetingWindow.loadURL(meetingURL);
 
     meetingWindow.webContents.once('did-finish-load', () => {
-        meetingWindow?.webContents.send('navigate-to-conference', conference);
+        meetingWindow?.webContents.send('navigate-to-conference', currentConference ?? conference);
     });
 
     // SDK setup — these need the window that hosts the conference iframe.
@@ -725,6 +855,7 @@ function openMeetingWindow(conference: unknown) {
     // Closing the meeting window must NOT quit the app — launcher stays open.
     meetingWindow.on('closed', () => {
         meetingWindow = null;
+        currentConference = null;
     });
 
     meetingWindow.once('ready-to-show', () => {
@@ -732,7 +863,9 @@ function openMeetingWindow(conference: unknown) {
     });
 }
 
-ipcMain.on('open-meeting-window', (event, conference) => openMeetingWindow(conference));
+ipcMain.on('open-meeting-window', (event, conference) => {
+    openMeetingWindow(conference, event.sender).catch(error => console.error('Failed to open meeting window', error));
+});
 
 /**
  * Close the meeting window — called by renderer when End Call is clicked.
