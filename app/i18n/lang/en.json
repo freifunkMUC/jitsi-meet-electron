@@ -31,6 +31,12 @@
 		"allow": "Allow",
 		"deny": "Deny"
 	},
+	"newCall": {
+		"message": "Join a new conference?",
+		"detail": "You'll leave your current conference.",
+		"confirm": "Join New Conference",
+		"cancel": "Cancel"
+	},
 	"reserve": {
 		"joining": "Joining…",
 		"joinFailed": "Could not join the reserved room.",

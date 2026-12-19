@@ -31,6 +31,12 @@
 		"allow": "Zulassen",
 		"deny": "Ablehnen"
 	},
+	"newCall": {
+		"message": "Neue Konferenz betreten?",
+		"detail": "Die aktuelle Konferenz wird verlassen.",
+		"confirm": "Neue Konferenz betreten",
+		"cancel": "Abbrechen"
+	},
 	"reserve": {
 		"joining": "Verbinde…",
 		"joinFailed": "Beitritt zum reservierten Raum nicht möglich.",
