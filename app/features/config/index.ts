@@ -34,7 +34,7 @@ export default {
     /**
      * URL to send feedback.
      */
-    feedbackURL: 'mailto:hilfe@ffmuc.bayern',
+    feedbackURL: 'mailto:hilfe@ffmuc.net',
 
     /**
      * The URL of Privacy Policy Page.

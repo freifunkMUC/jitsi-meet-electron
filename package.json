@@ -126,7 +126,7 @@
     "electron",
     "freifunk-meet"
   ],
-  "author": "Freifunk Muenchen <hilfe@ffmuc.bayern>",
+  "author": "Freifunk Muenchen <hilfe@ffmuc.net>",
   "readmeFilename": "README.md",
   "license": "Apache-2.0",
   "dependencies": {
