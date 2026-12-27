@@ -12,6 +12,8 @@ on:
 
 jobs:
   build-linux:
+    permissions:
+      contents: write
     name: Linux
     runs-on: ubuntu-latest
     steps:
@@ -36,6 +38,8 @@ jobs:
           dist/latest-linux.yml
           dist/latest-linux-arm64.yml
   build-mac:
+    permissions:
+      contents: write
     name: macOS
     runs-on: macos-latest
     steps:
@@ -70,6 +74,8 @@ jobs:
           dist/ffmuc-meet.zip
           dist/latest-mac.yml
   build-windows:
+    permissions:
+      contents: write
     name: Windows
     runs-on: windows-latest
     steps:
