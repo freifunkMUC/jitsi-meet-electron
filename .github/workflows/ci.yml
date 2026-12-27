@@ -12,16 +12,20 @@ on:
 
 jobs:
   build-linux:
+    permissions:
+      contents: write
     name: Linux
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v6
+      with:
+        persist-credentials: false
     - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6
       with:
         node-version-file: '.nvmrc'
     - name: Build it
       env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ github.event_name == 'push' && secrets.GITHUB_TOKEN || '' }}
       run: |
         npm ci
         npm run dist
@@ -36,10 +40,14 @@ jobs:
           dist/latest-linux.yml
           dist/latest-linux-arm64.yml
   build-mac:
+    permissions:
+      contents: write
     name: macOS
     runs-on: macos-latest
     steps:
     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v6
+      with:
+        persist-credentials: false
     - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6
       with:
         node-version-file: '.nvmrc'
@@ -58,7 +66,7 @@ jobs:
         echo "APPLE_API_ISSUER=${{ secrets.api_key_issuer_id }}" >> $GITHUB_ENV
     - name: Build it
       env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ github.event_name == 'push' && secrets.GITHUB_TOKEN || '' }}
       run: |
         npm ci
         npm run dist
@@ -70,16 +78,20 @@ jobs:
           dist/ffmuc-meet.zip
           dist/latest-mac.yml
   build-windows:
+    permissions:
+      contents: write
     name: Windows
     runs-on: windows-latest
     steps:
     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v6
+      with:
+        persist-credentials: false
     - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6
       with:
         node-version-file: '.nvmrc'
     - name: Build it
       env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ github.event_name == 'push' && secrets.GITHUB_TOKEN || '' }}
       run: |
         npm ci
         npm run dist
